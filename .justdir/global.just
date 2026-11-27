@@ -2011,7 +2011,7 @@ til-random:
     f=$(fd 'til-.*\.md' "{{TIL_DIR}}" 2>/dev/null | sort -R | head -1)
     if [ -z "$f" ]; then echo "  поки нема TIL — у Claude-сесії: /til <що вивчив>" >&2; exit 0; fi
     echo "━━━ 🎲 random TIL: $(basename "$f") ━━━" >&2
-    bat --color=always --style=plain "$f"
+    bat --color=always --style=plain --paging=never "$f"   # never a pager: the first shell of the day may be a service window (health-srv stuck at boot 27.11)
 
 # Full-text search across TILs (rg + fzf + bat)
 [group('til')]
