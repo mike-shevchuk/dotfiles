@@ -599,6 +599,14 @@ check("rec off with nothing recording → 200, no screen", c == 200 and j.screen
 c = post("/meet/screen?act=nope")
 check("bad act → 422", c == 422)
 
+print("→ ⑥ the phone page's capture: fmt=webm → meeting.py decodes it (ffmpeg), its bookmarks come along")
+local PHID = (AT + 7200) .. "-424242"
+start(PHID, "&kind=meet&past=1"); chunk(PHID, 0, "webmdata")
+nsp = noprocess()
+c, j = post("/meet?stop=1&id=" .. PHID .. "&len=8&rate=16000&fmt=webm", '{"marks":[{"offset":16000,"at":' .. (AT + 7201) .. '}],"gaps":[]}')
+check("stop fmt=webm → 200 delivered, meeting.py runs once", c == 200 and j.delivered == true and noprocess() == nsp + 1)
+check("…told «webm», with the close.json of the bookmarks", last():find(" webm ", 1, true) ~= nil and last():find("close.json", 1, true) ~= nil)
+
 os.execute("rm -rf '" .. home .. "'")
 print(fails == 0 and "PASS" or ("FAIL " .. fails))
 os.exit(fails == 0 and 0 or 1)
