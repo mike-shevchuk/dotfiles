@@ -5,6 +5,7 @@
 // data-item-title names the card in the 🗑 bin (else its first heading/bold text).
 // 🗑: the card hides, «🗑 Кошик (N)» at the bottom of the page lists it with «↩ повернути».
 // window event 'fbnote' {id, stars, comment, trash, source: 'change'|'load'} — pages may re-render on it.
+// window.fbnote.set(id, {stars?, comment?, trash?}) / .get(id) — the same as a tap, for a page's own gestures.
 (() => {
   // one key per page whatever URL opened it (/_esp/x/ = /_esp/x/index.html = /_fb/esp/x/…) — the server maps them to one file too
   const PAGE = location.pathname.replace(/\/index\.html?$/i, "/").replace(/^\/_fb\/esp\//, "/_esp/"), API = "/_fb-note" + PAGE, QK = "fbn:q", CK = "fbn:c:" + PAGE;
@@ -79,10 +80,14 @@
         try { r = await fetch("/_fb-note" + o.page, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(o) }); }
         catch { break; }                       // offline: keep the queue, retry later
         if (r.status >= 500) break;
-        ls.set(QK, queue().filter(x => !(x.page === o.page && x.id === o.id && x.ts === o.ts)));
+        // read the reply BEFORE dropping the op from the queue: view(id) never sees a gap with neither (🧩deals-ui 28.11)
         const box = document.querySelector(`.fbn[data-for="${CSS.escape(o.id)}"]`);
-        if (r.ok && o.page === PAGE) { notes = await r.json(); ls.set(CK, notes); if (box) { box._ok = true; box._err = ""; setTimeout(() => { box._ok = false; paint(box); }, 1500); } }
-        else if (!r.ok && box) box._err = "не збережено: " + (await r.text()).slice(0, 120);   // 4xx never succeeds on retry
+        let saved = null, err = "";
+        try { if (r.ok) saved = await r.json(); else err = (await r.text()).slice(0, 120); } catch { break; }   // reply cut off: retry
+        if (saved && o.page === PAGE) { notes = saved; ls.set(CK, notes); }
+        ls.set(QK, queue().filter(x => !(x.page === o.page && x.id === o.id && x.ts === o.ts)));
+        if (saved && box) { box._ok = true; box._err = ""; setTimeout(() => { box._ok = false; paint(box); }, 1500); }
+        else if (!r.ok && box) box._err = "не збережено: " + err;   // 4xx never succeeds on retry
       }
     } finally { busy = false; paintAll(); }
   }
@@ -134,6 +139,20 @@
     scan(document.body); paintBin();
     new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(n => n.nodeType === 1 && scan(n)))).observe(document.body, { childList: true, subtree: true });
     load().then(flush);
+  };
+  // for pages with their own gestures (ali-deals swipe: → ⭐4, ← 🗑, «скасувати» = set the previous state back):
+  // fbnote.set(id, {stars?, comment?, trash?}) → same path as a tap (queue → Mac, 'fbnote' event); fbnote.get(id) → current state
+  window.fbnote = {
+    get: id => view(String(id)),
+    set(id, patch = {}) {
+      id = String(id);
+      const p = {}, bad = Object.keys(patch).filter(k => !["stars", "comment", "trash"].includes(k));
+      if (bad.length) throw new TypeError("fbnote.set: unknown " + bad.join(", ") + " (stars | comment | trash)");
+      if ("stars" in patch) { if (!Number.isInteger(patch.stars) || patch.stars < 0 || patch.stars > 5) throw new RangeError("fbnote.set: stars 0–5"); p.stars = patch.stars; }
+      if ("comment" in patch) p.comment = String(patch.comment ?? "").trim();
+      if ("trash" in patch) p.trash = !!patch.trash;
+      change(id, p); return view(id);
+    },
   };
   document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", start) : start();
   addEventListener("online", flush); setInterval(flush, 20000);
