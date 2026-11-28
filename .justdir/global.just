@@ -132,6 +132,8 @@ hub port="8890" root="~/zettelkasten/claude_code":
         push("change:" + name.split("\\").join("/"));
       });
     } catch {}
+    // a new/edited page in ~/.claude/fleet-board shows up on / by itself (served at /_fb/…; same skips as _hub.py)
+    try { watch(join(HOME, ".claude/fleet-board"), { recursive: true }, (_ev, f) => { if (/\.html$/i.test(String(f ?? "")) && !/\.body\.html$|\.bak|backup/i.test(String(f))) regen(); }); } catch {}
 
     // ── hub state: archive / manual tags / pins / renames, shared by every device ──
     // One JSON file under ROOT; mutated only through small ops (never a whole-state overwrite),
@@ -462,6 +464,19 @@ hub port="8890" root="~/zettelkasten/claude_code":
           if (!isLan(ip)) return new Response("LAN only", { status: 403 });
           const tok = isSelf(ip) && ["mac.local", "localhost", "127.0.0.1", curIP()].includes(h) ? await deckTok() : "";
           return new Response(null, { status: 302, headers: { location: `https://mac.local:8072/${p.endsWith("/next/") ? "next/" : ""}${tok ? "#token=" + tok : ""}`, "cache-control": "no-store" } });
+        }
+        // ── /_fb/…: the pages we make in ~/.claude/fleet-board, read-only, LAN only, never outside that folder (Mike 28.11:
+        //    «усі html, що створюємо, мають відображатися там»; _hub.py lists them on /). Pages + their images/css/js only —
+        //    no .md/.json/.tsv (cards, state, logs).
+        if (p === "/_fb" || p.startsWith("/_fb/")) {
+          if (!isLan(server.requestIP(req)?.address ?? "")) return new Response("LAN only", { status: 403 });
+          const FBD = join(HOME, ".claude/fleet-board"), r = decodeURIComponent(p.slice(4)).replace(/^\/+/, ""), f = join(FBD, r);
+          if (!f.startsWith(FBD + "/") || r.split("/").includes("..")) return new Response("forbidden", { status: 403 });
+          let fst; try { fst = await stat(f); } catch { return new Response("not found", { status: 404 }); }
+          const target = fst.isDirectory() ? join(f, "index.html") : f, e = extname(target).toLowerCase();
+          if (e === ".html") { try { return html(await readFile(target, "utf8") + HOME_LINK()); } catch { return new Response("not found", { status: 404 }); } }
+          if ([".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif", ".css", ".js"].includes(e)) return new Response(Bun.file(target));
+          return new Response("not found", { status: 404 });
         }
         if (p === "/_links" || p === "/_links/data" || p === "/_esp" || p.startsWith("/_esp/")) {
           const ip = server.requestIP(req)?.address ?? "";
