@@ -3,7 +3,8 @@
 // Offline: the change waits in localStorage and is sent when the Mac answers again. Cards added later by the page's
 // own JS get the widget too. Optional: put an element with data-note-slot inside a card to choose where it sits.
 (() => {
-  const PAGE = location.pathname, API = "/_fb-note" + PAGE, QK = "fbn:q", CK = "fbn:c:" + PAGE;
+  // one key per page whatever URL opened it (/_esp/x/ = /_esp/x/index.html = /_fb/esp/x/…) — the server maps them to one file too
+  const PAGE = location.pathname.replace(/\/index\.html?$/i, "/").replace(/^\/_fb\/esp\//, "/_esp/"), API = "/_fb-note" + PAGE, QK = "fbn:q", CK = "fbn:c:" + PAGE;
   const ls = { get: (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
                set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
   let notes = ls.get(CK, {});                  // last known server copy (shown while offline)
@@ -12,16 +13,16 @@
   const view = id => { const q = queue().filter(o => o.page === PAGE && o.id === id).pop(); return q || notes[id] || { stars: 0, comment: "" }; };
 
   const css = document.createElement("style");
-  css.textContent = `.fbn{display:flex;flex-wrap:wrap;align-items:center;gap:0 2px;margin-top:8px;font:14px/1.3 system-ui,-apple-system,sans-serif}
-.fbn button{all:unset;box-sizing:border-box;cursor:pointer;min-width:34px;min-height:34px;display:inline-grid;place-items:center;border-radius:9px;font-size:21px;line-height:1;-webkit-tap-highlight-color:transparent}
+  css.textContent = `.fbn{display:flex;flex-wrap:wrap;align-items:center;gap:0 2px;margin-top:8px;font:16px/1.35 system-ui,-apple-system,sans-serif}
+.fbn button{all:unset;box-sizing:border-box;cursor:pointer;min-width:44px;min-height:44px;display:inline-grid;place-items:center;border-radius:10px;font-size:24px;line-height:1;-webkit-tap-highlight-color:transparent}
 .fbn button:focus-visible{outline:2px solid #f5a524}
 .fbn .s{color:#f5a524}.fbn .s.e{opacity:.45;filter:grayscale(.3)}.fbn .s:hover{transform:scale(1.15)}
-.fbn .cm{font-size:18px;margin-left:4px;position:relative}.fbn .cm.has::after{content:"";position:absolute;top:5px;right:4px;width:8px;height:8px;border-radius:50%;background:#f5a524}
-.fbn .st{font-size:12px;opacity:.7;margin-left:6px;min-width:1.2em}
-.fbn .txt{flex-basis:100%;white-space:pre-wrap;font-size:13px;opacity:.85;padding:2px 2px 0;overflow-wrap:anywhere}
+.fbn .cm{font-size:22px;margin-left:2px;position:relative}.fbn .cm.has::after{content:"";position:absolute;top:7px;right:6px;width:8px;height:8px;border-radius:50%;background:#f5a524}
+.fbn .st{font-size:16px;opacity:.75;margin-left:4px;min-width:1.2em}
+.fbn .txt{flex-basis:100%;white-space:pre-wrap;font-size:16px;opacity:.85;padding:2px 2px 0;overflow-wrap:anywhere}
 .fbn .ed{flex-basis:100%;display:none;gap:6px;flex-direction:column;margin-top:4px}.fbn.open .ed{display:flex}.fbn.open .txt{display:none}
-.fbn textarea{font:inherit;font-size:14px;min-height:64px;padding:8px;border-radius:9px;border:1px solid #8886;background:transparent;color:inherit;resize:vertical;width:100%;box-sizing:border-box}
-.fbn .ed button{font-size:14px;min-height:32px;padding:0 12px;border:1px solid #8886;align-self:flex-start}
+.fbn textarea{font:inherit;font-size:16px;min-height:88px;padding:8px;border-radius:9px;border:1px solid #8886;background:transparent;color:inherit;resize:vertical;width:100%;box-sizing:border-box}
+.fbn .ed button{font-size:16px;min-height:44px;padding:0 18px;border:1px solid #8886;align-self:flex-start}
 @media (prefers-reduced-motion:reduce){.fbn .s:hover{transform:none}}`;
   document.head.appendChild(css);
 
