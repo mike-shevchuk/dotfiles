@@ -55,7 +55,7 @@ def read_session(path: str) -> dict:
                 d = json.loads(line)
             except ValueError:
                 continue
-            cwd = d.get("cwd", cwd)
+            cwd = cwd or d.get("cwd", "")  # the folder the session began in: trusted, and where --resume finds it (a later cd into cardputer/ hit the trust prompt)
             helper = helper or bool(d.get("agentName")) or d.get("entrypoint") == "sdk-cli"  # a run a session started, not a window
             if d.get("type") == "custom-title":
                 title = d.get("customTitle") or title
