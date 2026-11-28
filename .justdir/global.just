@@ -466,7 +466,7 @@ hub port="8890" root="~/zettelkasten/claude_code":
           return new Response(null, { status: 302, headers: { location: `https://mac.local:8072/${p.endsWith("/next/") ? "next/" : ""}${tok ? "#token=" + tok : ""}`, "cache-control": "no-store" } });
         }
         // ── /_fb-note/<page path>: ⭐ + 💬 per item (data-item-id) on any of our pages, for the lead to read (Mike 28.11).
-        //    One JSON per page in ~/.claude/fleet-board/notes/<page>.json = {item_id: {stars 0–5, comment, ts}}; the same page
+        //    One JSON per page in ~/.claude/fleet-board/notes/<page>.json = {item_id: {stars 0–5, comment, trash, ts}}; the same page
         //    opened as /_esp/x/, /_fb/esp/x/index.html shares one file. LAN only, ≤64 KB per POST, atomic temp+rename,
         //    newer ts wins (an offline queue replayed late never overwrites a fresher note). /_fb-note.js = the widget.
         if (p === "/_fb-note.js") return new Response(Bun.file(join(HOME, "dotfiles/.justdir/hub-notes.js")), { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache" } });
@@ -486,21 +486,22 @@ hub port="8890" root="~/zettelkasten/claude_code":
           if (req.method !== "POST") return new Response("method not allowed", { status: 405 });
           const body = await req.text(); if (body.length > 65536) return new Response("too large", { status: 413 });
           let b: any; try { b = JSON.parse(body); } catch { return bad("invalid JSON"); }
-          const id = b?.id, stars = b?.stars ?? 0, comment = b?.comment ?? "", ts = typeof b?.ts === "string" && !isNaN(Date.parse(b.ts)) ? b.ts : new Date().toISOString();
+          const id = b?.id, stars = b?.stars ?? 0, comment = b?.comment ?? "", trash = b?.trash ?? false, ts = typeof b?.ts === "string" && !isNaN(Date.parse(b.ts)) ? b.ts : new Date().toISOString();
           if (typeof id !== "string" || !/^[\p{L}\p{N}_.:@#\/+-]{1,160}$/u.test(id)) return bad("id: 1–160 chars [letters digits _ . : @ # / + -]");
           if (!Number.isInteger(stars) || stars < 0 || stars > 5) return bad("stars: 0–5");
           if (typeof comment !== "string" || comment.length > 8000) return bad("comment: ≤8000 chars");
+          if (typeof trash !== "boolean") return bad("trash: true|false");   // 🗑 Mike 28.11: «деякі товари кидати в мусорку»
           const job = writing.then(async () => {
             const all = await load();
             if (all[id] && Date.parse(all[id].ts) > Date.parse(ts)) return all;   // a fresher note already there
-            if (!stars && !comment.trim()) delete all[id]; else all[id] = { stars, comment: comment.trim(), ts };
+            if (!stars && !comment.trim() && !trash) delete all[id]; else all[id] = { stars, comment: comment.trim(), trash, ts };
             await Bun.write(file + ".tmp", JSON.stringify(all, null, 1));   // Bun.write creates the folders
             await rename(file + ".tmp", file);
             return all;
           });
           writing = job.catch(() => {});
           const all = await job;
-          console.error(`  note ← ${k} ${id} ★${stars}${comment ? " 💬" : ""} from ${ip}`);
+          console.error(`  note ← ${k} ${id} ★${stars}${comment ? " 💬" : ""}${trash ? " 🗑" : ""} from ${ip}`);
           return json(all);
         }
         // ── /_fb/…: the pages we make in ~/.claude/fleet-board, read-only, LAN only, never outside that folder (Mike 28.11:
