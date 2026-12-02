@@ -132,6 +132,8 @@ hub port="8890" root="~/zettelkasten/claude_code":
         push("change:" + name.split("\\").join("/"));
       });
     } catch {}
+    // a new/edited page in ~/.claude/fleet-board shows up on / by itself (served at /_fb/…; same skips as _hub.py)
+    try { watch(join(HOME, ".claude/fleet-board"), { recursive: true }, (_ev, f) => { if (/\.html$/i.test(String(f ?? "")) && !/\.body\.html$|\.bak|backup/i.test(String(f))) regen(); }); } catch {}
 
     // ── hub state: archive / manual tags / pins / renames, shared by every device ──
     // One JSON file under ROOT; mutated only through small ops (never a whole-state overwrite),
@@ -463,6 +465,58 @@ hub port="8890" root="~/zettelkasten/claude_code":
           const tok = isSelf(ip) && ["macbook.local", "localhost", "127.0.0.1", curIP()].includes(h) ? await deckTok() : "";
           return new Response(null, { status: 302, headers: { location: `https://macbook.local:8072/${p.endsWith("/next/") ? "next/" : ""}${tok ? "#token=" + tok : ""}`, "cache-control": "no-store" } });
         }
+        // ── /_fb-note/<page path>: ⭐ + 💬 per item (data-item-id) on any of our pages, for the lead to read (Mike 28.11).
+        //    One JSON per page in ~/.claude/fleet-board/notes/<page>.json = {item_id: {stars 0–5, comment, trash, ts}}; the same page
+        //    opened as /_esp/x/, /_fb/esp/x/index.html shares one file. LAN only, ≤64 KB per POST, atomic temp+rename,
+        //    newer ts wins (an offline queue replayed late never overwrites a fresher note). /_fb-note.js = the widget.
+        if (p === "/_fb-note.js") return new Response(Bun.file(join(HOME, "dotfiles/.justdir/hub-notes.js")), { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache" } });
+        if (p.startsWith("/_fb-note/")) {
+          const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+          const ip = server.requestIP(req)?.address ?? "";
+          if (!isLan(ip)) return new Response("LAN only", { status: 403 });
+          let k = decodeURIComponent(p.slice("/_fb-note/".length)).replace(/^\/+/, "");
+          k = k.startsWith("_esp/") ? "esp/" + k.slice(5) : k.startsWith("_fb/") ? k.slice(4) : "zk/" + k;   // zk = zettelkasten pages
+          if (k.endsWith("/")) k += "index.html"; else if (!/\.html?$/i.test(k)) k += "/index.html";
+          const seg = /^[\p{L}\p{N}_.@+ -]+$/u;
+          if (k.length > 300 || !k.split("/").every(s => seg.test(s) && s !== "." && s !== "..")) return bad("page path");
+          const NOTES = join(HOME, ".claude/fleet-board/notes"), file = join(NOTES, k + ".json");
+          if (!file.startsWith(NOTES + "/")) return new Response("forbidden", { status: 403 });
+          const load = async (): Promise<Record<string, any>> => { try { return JSON.parse(await readFile(file, "utf8")); } catch { return {}; } };
+          if (req.method === "GET") return json(await load());
+          if (req.method !== "POST") return new Response("method not allowed", { status: 405 });
+          const body = await req.text(); if (body.length > 65536) return new Response("too large", { status: 413 });
+          let b: any; try { b = JSON.parse(body); } catch { return bad("invalid JSON"); }
+          const id = b?.id, stars = b?.stars ?? 0, comment = b?.comment ?? "", trash = b?.trash ?? false, ts = typeof b?.ts === "string" && !isNaN(Date.parse(b.ts)) ? b.ts : new Date().toISOString();
+          if (typeof id !== "string" || !/^[\p{L}\p{N}_.:@#\/+-]{1,160}$/u.test(id)) return bad("id: 1–160 chars [letters digits _ . : @ # / + -]");
+          if (!Number.isInteger(stars) || stars < 0 || stars > 5) return bad("stars: 0–5");
+          if (typeof comment !== "string" || comment.length > 8000) return bad("comment: ≤8000 chars");
+          if (typeof trash !== "boolean") return bad("trash: true|false");   // 🗑 Mike 28.11: «деякі товари кидати в мусорку»
+          const job = writing.then(async () => {
+            const all = await load();
+            if (all[id] && Date.parse(all[id].ts) > Date.parse(ts)) return all;   // a fresher note already there
+            if (!stars && !comment.trim() && !trash) delete all[id]; else all[id] = { stars, comment: comment.trim(), trash, ts };
+            await Bun.write(file + ".tmp", JSON.stringify(all, null, 1));   // Bun.write creates the folders
+            await rename(file + ".tmp", file);
+            return all;
+          });
+          writing = job.catch(() => {});
+          const all = await job;
+          console.error(`  note ← ${k} ${id} ★${stars}${comment ? " 💬" : ""}${trash ? " 🗑" : ""} from ${ip}`);
+          return json(all);
+        }
+        // ── /_fb/…: the pages we make in ~/.claude/fleet-board, read-only, LAN only, never outside that folder (Mike 28.11:
+        //    «усі html, що створюємо, мають відображатися там»; _hub.py lists them on /). Pages + their images/css/js only —
+        //    no .md/.json/.tsv (cards, state, logs).
+        if (p === "/_fb" || p.startsWith("/_fb/")) {
+          if (!isLan(server.requestIP(req)?.address ?? "")) return new Response("LAN only", { status: 403 });
+          const FBD = join(HOME, ".claude/fleet-board"), r = decodeURIComponent(p.slice(4)).replace(/^\/+/, ""), f = join(FBD, r);
+          if (!f.startsWith(FBD + "/") || r.split("/").includes("..")) return new Response("forbidden", { status: 403 });
+          let fst; try { fst = await stat(f); } catch { return new Response("not found", { status: 404 }); }
+          const target = fst.isDirectory() ? join(f, "index.html") : f, e = extname(target).toLowerCase();
+          if (e === ".html") { try { return html(await readFile(target, "utf8") + HOME_LINK()); } catch { return new Response("not found", { status: 404 }); } }
+          if ([".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif", ".css", ".js"].includes(e)) return new Response(Bun.file(target));
+          return new Response("not found", { status: 404 });
+        }
         if (p === "/_links" || p === "/_links/data" || p === "/_esp" || p.startsWith("/_esp/")) {
           const ip = server.requestIP(req)?.address ?? "";
           if (!isLan(ip)) return new Response("LAN only", { status: 403 });
@@ -526,7 +580,7 @@ hub port="8890" root="~/zettelkasten/claude_code":
           const e = extname(f).toLowerCase();
           if (e === ".md") return html(`<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">${DARK}${HOME_LINK()}` + md(await readFile(f, "utf8")));
           if (e === ".html") return html(await readFile(f, "utf8") + HOME_LINK());
-          if ([".png", ".jpg", ".jpeg", ".webp", ".svg"].includes(e)) return new Response(Bun.file(f));
+          if ([".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif", ".css", ".js"].includes(e)) return new Response(Bun.file(f));   // a page's own css/js (ali-deals)
           return new Response("not found", { status: 404 });
         }
         if (p === "/__reload") {
@@ -2011,7 +2065,7 @@ til-random:
     f=$(fd 'til-.*\.md' "{{TIL_DIR}}" 2>/dev/null | sort -R | head -1)
     if [ -z "$f" ]; then echo "  поки нема TIL — у Claude-сесії: /til <що вивчив>" >&2; exit 0; fi
     echo "━━━ 🎲 random TIL: $(basename "$f") ━━━" >&2
-    bat --color=always --style=plain "$f"
+    bat --color=always --style=plain --paging=never "$f"   # never a pager: the first shell of the day may be a service window (health-srv stuck at boot 27.11)
 
 # Full-text search across TILs (rg + fzf + bat)
 [group('til')]

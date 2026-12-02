@@ -1788,7 +1788,7 @@ function meet.full() return reply({ code = "meet.disk_full", message = "Disk ful
 -- the query of a stop: rate and fmt are all meeting.py gets told about the audio, a bad len would skip the length check
 function meet.validStop(p)
   local len = p.len and p.len:match("^%d+$") and tonumber(p.len)
-  return (not p.len or (len and len <= meet.MAX)) and (not p.rate or p.rate == "16000") and (not p.fmt or p.fmt == "ulaw")
+  return (not p.len or (len and len <= meet.MAX)) and (not p.rate or p.rate == "16000") and (not p.fmt or p.fmt == "ulaw" or p.fmt == "webm")
 end
 -- CaptureClose: what meeting.py relies on; a bookmark or gap past the audio is fine (it clamps them)
 function meet.validClose(c)
@@ -1841,7 +1841,8 @@ meetStopNow = function(id, rate, fmt, len, x)
   local t0, lang = x and x.t0 or meet.t0, x and x.lang or meet.lang
   if live or meet.state ~= "rec" then meet.state, meet.note, meet.proc = "stt", nil, id end -- another capture never hides a live meeting
   -- screenshots: from the start to now (start + the audio length is too early when the board dropped audio)
-  local secs = len and math.floor(len / (fmt == "ulaw" and rate or rate * 2)) or (os.time() - (t0 or os.time()))
+  local secs = len and fmt ~= "webm" and math.floor(len / (fmt == "ulaw" and rate or rate * 2)) -- webm's bytes say no length
+    or (os.time() - (t0 or os.time()))
   local args = { "run", "--quiet", "--with", "sherpa-onnx", "--with", "numpy", "python", MEET_PY,
     MEET_DIR .. "/" .. id .. ".pcm", tostring(rate), lang or "uk", tostring(t0 or 0),
     tostring(x and (x.t1 or x.past and (t0 or 0) + secs) or math.max((t0 or os.time()) + secs, os.time())), fmt or "pcm", MEET_DIR .. "/" .. id .. ".mac.ulaw" }
@@ -2540,7 +2541,8 @@ local function handle(method, path, headers, body)
       local ok, meta = pcall(hs.json.decode, readFile(MEET_DIR .. "/" .. id .. ".meta") or "{}")
       meta = ok and type(meta) == "table" and meta or {}
       local x = { past = meta.past, kind = meta.kind, t0 = meta.t0 or t, lang = meta.lang, close = close, target = meta.target }
-      if not meetStop(id, 16000, "ulaw", len, x) then return meet.full() end
+      -- fmt=webm: the phone page's capture (its MediaRecorder's webm/opus, joined); meeting.py decodes it with ffmpeg
+      if not meetStop(id, 16000, p.fmt == "webm" and "webm" or "ulaw", len, x) then return meet.full() end
       return meet.delivery(id)
     end
     return reply("ok", 200)

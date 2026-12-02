@@ -55,7 +55,7 @@ def read_session(path: str) -> dict:
                 d = json.loads(line)
             except ValueError:
                 continue
-            cwd = d.get("cwd", cwd)
+            cwd = cwd or d.get("cwd", "")  # the folder the session began in: trusted, and where --resume finds it (a later cd into cardputer/ hit the trust prompt)
             helper = helper or bool(d.get("agentName")) or d.get("entrypoint") == "sdk-cli"  # a run a session started, not a window
             if d.get("type") == "custom-title":
                 title = d.get("customTitle") or title
@@ -137,6 +137,7 @@ def main() -> None:
     a.add_argument("--all", action="store_true")
     a.add_argument("--yes", action="store_true")
     a.add_argument("--dry", action="store_true")
+    a.add_argument("--only", default="", help="comma-separated tmux sessions or session-id prefixes, e.g. esp,phone or 15f6a975")
     a.add_argument("--selftest", action="store_true")
     o = a.parse_args()
     if o.selftest:
@@ -146,6 +147,8 @@ def main() -> None:
     paths = glob.glob(f"{HOME}/.claude/projects/*/*.jsonl")
     since = boot - o.hours * 3600
     found = pick([read_session(p) for p in paths if os.path.getmtime(p) >= since], live_ids(), since, now, o.all)
+    if o.only:
+        found = [s for s in found if any(saved_place(s["id"], s["cwd"], s["title"])[0] == k or s["id"].startswith(k) for k in o.only.split(","))]
     if not found:
         print("→ nothing to restore")
         return

@@ -255,6 +255,13 @@ The hub search/tags read the file name, `<title>` and `<meta name="keywords">`. 
 - **`<meta name="keywords" content="…">`** — 8–15 comma-separated search words in BOTH languages: component names (repeater, card, evaluator),
   endpoints (/hubs, /maps/{id}/spaces), fields (distanceFt, displayRadiusFt), concepts (calibration, triangulation, калібровка, відстань), PR/PUN ids.
   `_hub.py` turns them into tags.
+- **`<meta name="tags" content="…">` + `<meta name="category" content="…">`** (Mike 2026-11-28) — EVERY new HTML page we make (reports,
+  visual plans, demos, esp/health/shopping pages, anything in `~/zettelkasten/claude_code/` or `~/.claude/fleet-board/`) carries both,
+  so the hub on `http://mac.local:8890/` groups and filters it. `category` = ONE of: `rescue-serverless` · `esp` · `здоров'я` · `техніка` ·
+  `одяг` · `дім` · `фінанси` · `інструменти` · `навчання` (a new one is fine when none fits — it becomes its own group).
+  `tags` = 3–8 comma-separated hashtags without `#` (project, PUN/PR id, topic: `rescue-serverless, PUN-1911, hubs, калібровка`).
+  Without them `_hub.py` guesses from the path/title — explicit wins. Pages in `~/.claude/fleet-board/**` appear on the hub by
+  themselves (served at `/_fb/…`); never keep a hand-made list of links.
 
 ## Step 3e — at least one /just-test or /just-fe style evidence block (Mike 2026-10-09)
 

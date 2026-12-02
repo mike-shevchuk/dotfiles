@@ -22,6 +22,7 @@
 #   just remove  <name>     → drop from the list entirely
 #
 #   just install / uninstall → auto-start on login (macOS launchd / Linux systemd)
+#   just install hub stt-host → + start those at BOOT, before login (macOS LaunchDaemon, sudo)
 #   DRY=1 just up            → dry-run: print what would happen, do nothing
 #
 # The project list lives in registry.conf (git-ignored — paths are machine-specific).
@@ -34,7 +35,7 @@ _conf := justfile_directory() / "registry.conf"
 
 # PATH prefix so just/tmux/docker resolve under a minimal login env (Mac vs Linux)
 _path := if os() == "macos" {
-  "/opt/homebrew/bin:/usr/local/bin:" + home_dir() / ".local/bin" + ":/usr/bin:/bin:/usr/sbin:/sbin"
+  home_dir() / ".pyenv/shims:/opt/homebrew/bin:/usr/local/bin:/Applications/Docker.app/Contents/Resources/bin:" + home_dir() / ".local/bin" + ":/usr/bin:/bin:/usr/sbin:/sbin"
 } else {
   "/usr/local/bin:/usr/bin:/bin:" + home_dir() / ".local/bin"
 }
@@ -483,12 +484,15 @@ _status-one target:
 
 # ─── auto-start on login ────────────────────────────────────────────────────
 
-# Enable auto-start on login (macOS → launchd, Linux → systemd)
-install:
+# Enable auto-start on login (macOS → launchd, Linux → systemd).
+# macOS: `install hub stt-host …` ALSO starts those at BOOT, before any login (LaunchDaemon, sudo) —
+# a LaunchAgent only fires on a GUI login, and after a reboot nobody logs in (Mike works over SSH).
+install *boot:
     #!/usr/bin/env bash
     set -euo pipefail
     export PATH="{{_path}}:$PATH"
     DIR="{{justfile_directory()}}"
+    boot="{{boot}}"
     case "{{os()}}" in
       macos)
         plist="$HOME/Library/LaunchAgents/com.mike.projctl.plist"
@@ -511,8 +515,38 @@ install:
           echo '</dict></plist>'
         } > "$plist"
         launchctl unload "$plist" 2>/dev/null || true
-        launchctl load "$plist"
-        echo "  OK (generated + loaded $plist — starts on next login)" >&2
+        launchctl load "$plist" 2>/dev/null || echo "  (not loaded now — no GUI session, e.g. over SSH; launchd loads it at login)" >&2
+        echo "  OK (generated $plist — starts on next login)" >&2
+        [ -z "$boot" ] && exit 0
+        for n in $boot; do grep -q "^$n|" "{{_conf}}" || { echo "  FAIL (not in registry.conf: $n)" >&2; exit 1; }; done
+        dplist="/Library/LaunchDaemons/com.mike.projctl.boot.plist"
+        tmp="$(mktemp)"
+        args=""; for n in $boot; do args="$args<string>$n</string>"; done
+        echo "→ installing boot LaunchDaemon (macOS): up $boot ..." >&2
+        {
+          echo '<?xml version="1.0" encoding="UTF-8"?>'
+          echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+          echo '<plist version="1.0"><dict>'
+          echo '  <key>Label</key><string>com.mike.projctl.boot</string>'
+          echo "  <key>UserName</key><string>$(id -un)</string>"
+          echo '  <key>ProgramArguments</key><array>'
+          echo "    <string>$justbin</string><string>--justfile</string><string>$DIR/justfile</string><string>up</string>$args"
+          echo '  </array>'
+          echo "  <key>WorkingDirectory</key><string>$DIR</string>"
+          echo "  <key>EnvironmentVariables</key><dict><key>PATH</key><string>{{_path}}</string><key>HOME</key><string>$HOME</string><key>USER</key><string>$(id -un)</string><key>LANG</key><string>en_US.UTF-8</string></dict>"
+          echo '  <key>RunAtLoad</key><true/>'
+          echo '  <key>AbandonProcessGroup</key><true/>'
+          echo "  <key>StandardOutPath</key><string>$DIR/projctl-boot.log</string>"
+          echo "  <key>StandardErrorPath</key><string>$DIR/projctl-boot.log</string>"
+          echo '</dict></plist>'
+        } > "$tmp"
+        plutil -lint "$tmp" >/dev/null
+        echo "━━━ sudo ━━━  install -m 644 -o root -g wheel $tmp $dplist && launchctl bootstrap system $dplist" >&2
+        sudo launchctl bootout system "$dplist" 2>/dev/null || true
+        sudo install -m 644 -o root -g wheel "$tmp" "$dplist"
+        rm -f "$tmp"
+        sudo launchctl bootstrap system "$dplist"
+        echo "  OK ($dplist — runs now and at every boot: up $boot; log $DIR/projctl-boot.log)" >&2
         ;;
       linux)
         unit="$HOME/.config/systemd/user/projctl.service"
@@ -539,6 +573,13 @@ uninstall:
         echo "→ removing LaunchAgent (macOS)..." >&2
         launchctl unload "$plist" 2>/dev/null || true
         rm -f "$plist"
+        dplist="/Library/LaunchDaemons/com.mike.projctl.boot.plist"
+        if [ -f "$dplist" ]; then
+          echo "→ removing boot LaunchDaemon (sudo)..." >&2
+          echo "━━━ sudo ━━━  launchctl bootout system $dplist && rm $dplist" >&2
+          sudo launchctl bootout system "$dplist" 2>/dev/null || true
+          sudo rm -f "$dplist"
+        fi
         echo "  OK (removed)" >&2
         ;;
       linux)
