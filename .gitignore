@@ -50,3 +50,6 @@ claude/.claude/fleet-board/
 claude/.claude/reminders/
 # just -g lan: label ↔ MAC of home devices (public repo)
 /.lan-devices
+
+# Hammerspoon: SMC fan reader, built from bin/fans.c on first run
+hammerspoon/.hammerspoon/bin/fans

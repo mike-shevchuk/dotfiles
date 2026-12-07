@@ -363,8 +363,11 @@ function M.start()
   -- macOS recycles ids, so a leftover entry could hand a new window someone
   -- else's width.
   M.pruneTimer = hs.timer.doEvery(120, function()
+    -- one AX scan per pass: hs.window.get(id) re-scans every app's windows on each call
+    local live = {}
+    for _, w in ipairs(hs.window.allWindows()) do live[w:id()] = true end
     for id in pairs(M.desired) do
-      if not hs.window.get(id) then
+      if not live[id] then
         M.desired[id], M.applied[id] = nil, nil
         M.floor[id], M.floorSeen[id] = nil, nil
       end

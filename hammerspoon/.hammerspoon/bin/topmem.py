@@ -6,6 +6,7 @@ not claude; everything under it (MCP servers, node, uv…) is summed into it and
 It is named after its tmux window (+ @agent_state); a prewarmed one is "bg-spare".
 Prints JSON: {"groups":[{"name","desc","kb","cpu","n","items":[{"pid","label","kb","cpu","etime","kids":[…]}]}]}
 """
+import ctypes
 import json
 import os
 import re
@@ -22,6 +23,8 @@ DESC = {
     "kernel_task": "ядро macOS — не чіпати",
     "Hammerspoon": "меню, deck, гарячі клавіші — не вбивати",
     "Docker": "VM Docker",
+    "Safari": "кожна вкладка Safari — окремий процес і живе, доки вкладка відкрита; котрий PID котра вкладка, Safari не каже. Закрий вкладки, які не читаєш",
+    "moli": "moli — фоновий браузер агентів; «serve» живе, доки його не вб'ють: старий і з CPU = забутий, вбий",
 }
 BROWSERS = ("Thorium Browser", "Brave Browser", "Google Chrome", "Microsoft Edge")
 UNIT = {"B": 1 / 1024, "K": 1, "M": 1024, "G": 1024 * 1024}
@@ -125,6 +128,14 @@ def script_label(pid, args):
     return f"{script} · {os.path.basename(m[1])}" if m else script
 
 
+try:  # WebKit pages run as XPC services with no app in their path; the kernel knows which app they serve
+    _resp = ctypes.CDLL("/usr/lib/libSystem.B.dylib").responsibility_get_pid_responsible_for_pid
+    _resp.restype, _resp.argtypes = ctypes.c_int, [ctypes.c_int]
+except (OSError, AttributeError):
+    _resp = lambda pid: 0
+WEBKIT = {"WebContent": "вкладка / сторінка", "GPU": "GPU (малює сторінки)", "Networking": "мережа (усі запити)"}
+
+
 UTIL = {"network": "мережа (усі запити браузера)", "storage": "сховище (cookies, IndexedDB)",
         "audio": "аудіо", "video_capture": "камера / захоплення відео", "data_decoder": "розбір JSON/картинок"}
 
@@ -221,14 +232,19 @@ for pid, p in procs.items():
     elif INTERP.search(exe(a)) and ".app/" not in a:
         grp = "Python" if "ython" in exe(a) or "uvicorn" in a else exe(a)
         label = script_label(pid, a) + (" · сирота (батько помер)" if p["ppid"] == 1 else "")
+    elif "/WebKit.framework/" in a and ".xpc/" in a:
+        r = _resp(pid)
+        grp = app_of(procs[r]["args"]) if r in procs and r != pid else "WebKit (чий — невідомо)"
+        kind = re.search(r"com\.apple\.WebKit\.(\w+)", a)
+        label = WEBKIT.get(kind[1], kind[1]) if kind else "WebKit"
     elif ".app/" in a:
         if re.match(r"/(System/)?Applications/[^/]+\.app/", a):  # a real app, not Python.app inside a framework
             app_groups.add(app_of(a))
         grp, label = app_of(a), chromium_label(a) or re.sub(r"^.*/", "", a.split(" --")[0])[:40]
         if grp in BROWSERS:
             label += f" · PID {pid}"  # match it in the browser's ⇧Esc task manager (Process ID column)
-    else:
-        grp, label = exe(a), exe(a)
+    else:  # the args say which one it is (moli serve --port 9444 vs a forgotten moli serve)
+        grp, label = exe(a), re.sub(r"/Users/[^/ ]+/", "~/", " ".join([exe(a)] + a.split()[1:]))[:44]
     groups[grp].append(item(pid, label, [pid]))
 DESC["shell (bash/zsh/sh)"] = "оболонки: що запущено ← хто власник (вікно tmux, just, claude); сотні «0m» = сплеск коротких скриптів"
 DESC["just"] = "рецепти: justfile: рецепт аргументи ← хто запустив; великий RAM = just розбирає великий justfile"
