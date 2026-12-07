@@ -9,7 +9,7 @@ out=$(hs -q -t 20 -c 'local s = require("modules.sysmonitor")
   for _, it in ipairs(m) do
     local t = tostring(it.title and (type(it.title) == "string" and it.title or it.title:getString()) or "")
     if t:match("^RAM:") then ram = t end
-    if t:match("^%d+%.%s") then procs = procs + 1 end
+    if it.menu and t:match("×%d+$") then procs = procs + 1 end -- a group row of the memory tree
   end
   return string.format("%d|%s|%d|%d", s.ramPct(), ram, procs, #m)')
 echo "  got: $out" >&2

@@ -7,6 +7,7 @@ local M = {}
 local pomodoro = require("modules.pomodoro")
 local guard    = require("modules.guard")
 local system   = require("modules.system")
+local allbars  = require("modules.allbars")
 local menubar
 local timer
 local REFRESH_INTERVAL = 10
@@ -129,8 +130,54 @@ local cachedBatt
 local function battTitle()
     local pct = hs.battery.percentage()
     if not pct then return nil end
-    if hs.battery.powerSource() == "AC Power" then return string.format("⚡%d%%", pct) end
-    return string.format("🔋%d%% %.0fW", pct, math.abs(hs.battery.watts() or 0))
+    if hs.battery.powerSource() == "AC Power" then return string.format("%s%d%%", hs.battery.isCharging() and "⚡" or "🔌", pct) end
+    return string.format("%d%% %.0fW", pct, math.abs(hs.battery.watts() or 0))
+end
+
+-- the battery as a drawn icon filled to its charge (no emoji has levels); template = follows the bar's colour,
+-- red under 20 % off the charger
+local battIconKey
+local function setBattIcon()
+    local pct = hs.battery.percentage()
+    local low = pct and pct < 20 and hs.battery.powerSource() ~= "AC Power"
+    local key = pct and (math.floor(pct / 5) .. tostring(low)) or "none"
+    if key == battIconKey then return end
+    battIconKey = key
+    if not pct then return menubar:setIcon(nil) end
+    local col = low and { red = 1, green = 0.25, blue = 0.2 } or { white = 0 }
+    local c = hs.canvas.new({ x = 0, y = 0, w = 24, h = 12 })
+    c[1] = { type = "rectangle", action = "stroke", strokeColor = col, strokeWidth = 1,
+        frame = { x = 0.5, y = 0.5, w = 20, h = 11 }, roundedRectRadii = { xRadius = 3, yRadius = 3 } }
+    c[2] = { type = "rectangle", action = "fill", fillColor = col, frame = { x = 21.5, y = 4, w = 2, h = 4 } }
+    c[3] = { type = "rectangle", action = "fill", fillColor = col,
+        frame = { x = 2.5, y = 2.5, w = math.max(1, 16 * pct / 100), h = 7 }, roundedRectRadii = { xRadius = 1, yRadius = 1 } }
+    menubar:setIcon(c:imageFromCanvas(), not low)
+    c:delete()
+end
+
+-- fans over the SMC (bin/fans.c, built on the first refresh): "actual min max" RPM per fan
+local FANS = hs.configdir .. "/bin/fans"
+local FAN_CMD = string.format("[ -x %s ] || clang -O2 -framework IOKit -o %s %s.c 2>/dev/null; %s", FANS, FANS, FANS, FANS)
+local function getFans()
+    local fans = {}
+    for ac, mn, mx in (cached[FAN_CMD] or ""):gmatch("(%-?%d+) (%-?%d+) (%-?%d+)") do
+        ac, mn, mx = tonumber(ac), tonumber(mn), tonumber(mx)
+        -- 0 % at the idle floor (or stopped), 100 % at max
+        local pct = mx > mn and math.max(0, math.min(100, (ac - mn) / (mx - mn) * 100)) or 0
+        table.insert(fans, { rpm = ac, min = mn, max = mx, pct = pct })
+    end
+    return fans
+end
+local function fanPct()
+    local top = 0
+    for _, f in ipairs(getFans()) do top = math.max(top, f.pct) end
+    return top
+end
+
+-- kern.memorystatus_vm_pressure_level: 1 normal, 2 warning, 4 critical — the same colours Activity Monitor uses
+local PRESSURE_CMD = "sysctl -n kern.memorystatus_vm_pressure_level"
+local function pressureDot()
+    return ({ ["2"] = "🟡", ["4"] = "🔴" })[(cached[PRESSURE_CMD] or ""):match("%d")] or "🟢"
 end
 
 local function getEnergyTop()
@@ -193,9 +240,12 @@ local lastTitle
 local function updateTitle()
     if not menubar then return end
 
-    local parts = { guard.enabled and "🔨" or "⛔" }
-    table.insert(parts, string.format("RAM: %d%%", cachedRamPct))
-    if cachedBatt then table.insert(parts, cachedBatt) end
+    local parts = {}
+    if cachedBatt then table.insert(parts, cachedBatt) end -- right of the drawn battery icon
+    table.insert(parts, guard.enabled and "🔨" or "⛔")
+    table.insert(parts, string.format("%sRAM %d%%", pressureDot(), cachedRamPct))
+    local fp = fanPct()
+    if fp >= 10 then table.insert(parts, string.format("🌀%d%%", fp)) end -- only when it spins up: notch space is scarce
 
     local pomoTitle = pomodoro.getTitle()
     if pomoTitle then
@@ -209,7 +259,7 @@ local function updateTitle()
 end
 
 local buildMenu
-local REFRESH_CMDS = { "vm_stat", "sysctl vm.swapusage" }
+local REFRESH_CMDS = { "vm_stat", "sysctl vm.swapusage", PRESSURE_CMD, FAN_CMD }
 -- the process table (top -l 1: ~0.6 s CPU) only every 6th tick = 60 s; the title needs just vm_stat
 local TOP_EVERY, tick = 6, 0
 local refreshTask
@@ -230,6 +280,7 @@ function M.refresh()
         local used, total = getMemoryUsage()
         cachedRamPct = total > 0 and math.floor(used / total * 100) or 0
         cachedBatt = battTitle()
+        setBattIcon()
         updateTitle()
     end, { "-c", "export PATH='" .. PATH .. "'; " .. table.concat(cmds, "; printf '\\1\\n'; ") })
     refreshTask:start()
@@ -247,13 +298,26 @@ buildMenu = function()
 
     local menu = {}
 
+    -- every widget, also the ones the notch hides: click opens its menu, ⌥-click hides it from the bar / brings it back
+    local wl = {}
+    for _, w in ipairs(allbars.widgets(true)) do
+        if w.m ~= menubar then
+            table.insert(wl, { title = (w.shown and "" or "🙈 ") .. (w.title ~= "" and w.title or "•"), image = w.icon,
+                fn = function(mods) if mods.alt then w.toggle() else w.open() end end })
+        end
+    end
+    table.insert(wl, { title = "-" })
+    table.insert(wl, { title = "клік — відкрити, ⌥-клік — сховати / показати в барі", disabled = true })
+    table.insert(menu, { title = string.format("▦ Усі віджети (%d, і за шторкою) →", #wl - 2), menu = wl })
+    table.insert(menu, { title = "-" })
+
     -- Battery: status, who drains it (click → kill), who keeps the Mac awake, battery power mode
-    local pct, w, left = hs.battery.percentage(), hs.battery.watts() or 0, hs.battery.timeRemaining() or -1
-    if pct then
+    local bpct, w, left = hs.battery.percentage(), hs.battery.watts() or 0, hs.battery.timeRemaining() or -1
+    if bpct then
         local onAC = hs.battery.powerSource() == "AC Power"
         table.insert(menu, { title = styled(onAC
-            and string.format("⚡ %d%%  від мережі  %+.0f Вт у батарею", pct, w)
-            or string.format("🔋 %d%%  від батареї  −%.0f Вт%s", pct, math.abs(w),
+            and string.format("⚡ %d%%  від мережі  %+.0f Вт у батарею", bpct, w)
+            or string.format("🔋 %d%%  від батареї  −%.0f Вт%s", bpct, math.abs(w),
                 left > 0 and string.format("  ≈ %dг %02dхв", left // 60, left % 60) or "")), disabled = true })
         local hogs = {}
         for _, r in ipairs(getEnergyTop()) do
@@ -283,8 +347,12 @@ buildMenu = function()
                 tick = 0; M.refresh()
             end,
         })
-        table.insert(menu, { title = "-" })
     end
+    for i, f in ipairs(getFans()) do
+        table.insert(menu, { title = styled(string.format("🌀 Вентилятор %d: %4d об/хв  %3.0f%%  (мін %d · макс %d)",
+            i, f.rpm, f.pct, f.min, f.max)), disabled = true })
+    end
+    table.insert(menu, { title = "-" })
 
     -- Memory overview
     table.insert(menu, {

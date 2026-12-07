@@ -1214,6 +1214,10 @@ if printf %s "$fl_name" | grep -qi 'lead'; then
 elif [ -n "${TMUX_PANE:-}" ]; then
   role_lines=$(python3 "$HOME/.claude/scripts/statusline_role.py" "$cwd" 2>/dev/null || true)
 fi
+# the lead in the Herdr app (Mike 01.12): its hc terminal is labelled role=lead → teammate rows from hc labels
+if [ -z "$role_lines" ] && [ -n "${HC_TERMINAL_ID:-}" ]; then
+  role_lines=$(python3 "$HOME/.claude/scripts/herdr_lead.py" 2>/dev/null || true)
+fi
 if [ -n "$role_lines" ]; then
   _ctx_pct=$(( size > 0 ? current * 100 / size : 0 ))
   # just the percent, coloured (Mike 19.11: no «/handoff» text): cyan <50 · yellow 50–79 · red ≥80

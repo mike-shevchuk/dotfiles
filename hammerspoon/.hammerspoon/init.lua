@@ -4,7 +4,9 @@
 -- Master toggle via menubar icon (hammer/stop)
 --
 
+require("hs.ipc") -- first of all: the `hs` CLI must work even when a module below fails to load
 require("modules.stallprof") -- first: times every callback / sync call the modules below set up (>500 ms → deck-slow.log)
+require("modules.axskip") -- before any window code: skip apps that never answer AX (Herdr Core froze HS + keyboard)
 require("modules.allbars") -- before any widget: records each menubar for pal's menubar folder
 local guard       = require("modules.guard")
 local windows     = require("modules.windows")
@@ -36,7 +38,6 @@ local focusborder = require("modules.focusborder")
 local paperwmfit  = require("modules.paperwmfit")
 
 -- `hs -c "..."` CLI (binary comes from the hammerspoon brew formula)
-require("hs.ipc")
 
 -- ─── ESP32 deck ────────────────────────────────────────────────
 -- HTTP :7777 for the ESP32-C5 touch board. Started first and in pcall: an error further down

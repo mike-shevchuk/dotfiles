@@ -1889,25 +1889,57 @@ end
 -- a meeting recorded by the Mac alone (no board): ffmpeg from any input device → the same 16 kHz μ-law .pcm, and
 -- on stop the same meeting.py (transcript, speakers, summary, screenshots). Needs the mic permission for Hammerspoon
 local FFMPEG = "/opt/homebrew/bin/ffmpeg"
-local meetMac -- the running ffmpeg task while the Mac records
+-- ffmpeg runs detached from Hammerspoon: a reload / crash used to kill it and cut the meeting off (07.12, my reload
+-- ate a take). <id>.mac = "<lang> <pid>" while it records (not .stage: at load any .stage means "sent to meeting.py");
+-- a reload adopts it back, or processes what it left
+local meetMac -- {id, pid} of the Mac's ffmpeg while it records
+local function shq(s) return "'" .. s:gsub("'", "'\\''") .. "'" end
+local function macErr(id) return "/tmp/deck-macrec-" .. id .. ".err" end
+local function macAlive() -- by name too: a dead ffmpeg's pid can be reused
+  return meetMac.pid and (hs.execute("/bin/ps -p " .. meetMac.pid .. " -o comm=") or ""):find("ffmpeg", 1, true) ~= nil
+end
+local function macRecEnd() -- ffmpeg is gone (stopped, crashed, or died before a reload): process what it wrote
+  local id = meetMac.id
+  meetMac = nil
+  os.remove(MEET_DIR .. "/" .. id .. ".mac")
+  local size = fsize(MEET_DIR .. "/" .. id .. ".pcm")
+  if size < 16000 then -- under a second: the device gave nothing (mic permission? a silent virtual device?)
+    meet.state, meet.note, meet.src = "err", "Mac нічого не записав: " .. ((readFile(macErr(id)) or ""):match("[^\n]+") or "ffmpeg зупинився"), nil
+    return
+  end
+  meet.src = nil
+  meetStop(id, 16000, "ulaw", size)
+end
 local function macRecStart(dev, lang)
+  -- a muted / zero-level input still opens fine and ffmpeg records pure zeros (07.12: two silent takes, -91 dB)
+  local d = hs.audiodevice.findInputByName(dev)
+  if d and (d:inputMuted() or (d:inputVolume() or 1) == 0) then
+    hs.alert.show("🎙 «" .. dev .. "» вимкнений (Звук → Вхід на нулі) — увімкни й почни знову", 5)
+    return
+  end
   local id = os.date("%Y-%m-%d_%H%M%S")
   hs.fs.mkdir(MEET_DIR)
   local path = MEET_DIR .. "/" .. id .. ".pcm"
-  meetId, meet.bid = id, nil
+  local pid = tonumber((hs.execute(FFMPEG .. " -nostdin -hide_banner -loglevel error -f avfoundation -i " .. shq(":" .. dev)
+    .. " -ac 1 -ar 16000 -f mulaw -y " .. shq(path) .. " >/dev/null 2>" .. macErr(id) .. " & echo $!") or ""):match("%d+"))
+  writeFile(MEET_DIR .. "/" .. id .. ".mac", (lang or "uk") .. " " .. tostring(pid))
+  meetId, meet.bid, meetMac = id, nil, { id = id, pid = pid }
   meet.state, meet.note, meet.lang, meet.t0, meet.lastPcm, meet.src = "rec", nil, lang, os.time(), os.time(), "mac"
-  meetMac = hs.task.new(FFMPEG, function(code, _, err)
-    meetMac = nil
-    local size = hs.fs.attributes(path, "size") or 0
-    if size < 16000 then -- under a second: the device gave nothing (mic permission? a silent virtual device?)
-      meet.state, meet.note, meet.src = "err", "Mac нічого не записав: " .. ((err or ""):match("[^\n]+") or ("код " .. tostring(code))), nil
-      return
+end
+local function macRecStop() if meetMac.pid then hs.execute("/bin/kill -INT " .. meetMac.pid) end end -- ffmpeg closes the file
+do -- a reload while the Mac records: adopt the running ffmpeg (meetBar ends it when it's gone)
+  local ok, it, dd = pcall(hs.fs.dir, MEET_DIR)
+  for f in (ok and it or function() end), dd do
+    local id = f:match("^([%d_%-]+)%.mac$")
+    local lang, pid -- not `id and …:match()`: `and` keeps only the first capture
+    if id then lang, pid = (readFile(MEET_DIR .. "/" .. f) or ""):match("^(%a+) (%d*)") end
+    if lang and not meetMac then
+      local Y, M, D, h, m, sec = id:match("^(%d+)%-(%d+)%-(%d+)_(%d%d)(%d%d)(%d%d)")
+      meetId, meetMac = id, { id = id, pid = tonumber(pid) }
+      meet.state, meet.lang, meet.lastPcm, meet.src = "rec", lang, os.time(), "mac"
+      meet.t0 = Y and os.time({ year = tonumber(Y), month = tonumber(M), day = tonumber(D), hour = tonumber(h), min = tonumber(m), sec = tonumber(sec) })
     end
-    meet.src = nil
-    meetStop(id, 16000, "ulaw", size)
-  end, { "-hide_banner", "-loglevel", "error", "-f", "avfoundation", "-i", ":" .. dev, "-ac", "1", "-ar", "16000",
-    "-f", "mulaw", "-y", path })
-  meetMac:start()
+  end
 end
 
 -- a finished meeting lives in its "<date time title>/" folder (helper/meeting.py archive)
@@ -1950,7 +1982,7 @@ local function meetMenu()
     table.insert(items, { title = string.format("🔴 Запис іде · %d:%02d · %s", t // 60, t % 60, meetMac and "Mac" or "плата"), disabled = true })
   end
   if meet.state == "rec" and meetMac then
-    table.insert(items, { title = "■ Зупинити запис на Mac", fn = function() meetMac:interrupt() end }) -- ffmpeg closes the file
+    table.insert(items, { title = "■ Зупинити запис на Mac", fn = macRecStop })
   elseif meet.state == "rec" then
     if meet.note then -- the board is away (dead battery): a stop sent to it never arrives, so stop here and process
       -- what arrived + the Mac backup (whatever the board sends later is ignored)
@@ -2053,6 +2085,7 @@ end
 local function meetBar()
   meetClips()
   -- the board went quiet mid-meeting: it keeps recording into its flash and sends it all when it's back
+  if meetMac and not macAlive() then macRecEnd() end
   if meetMac then meet.lastPcm = os.time() end -- the Mac records itself: never "the board went away"
   meet.note = meet.state == "rec" and meet.lastPcm and os.time() - meet.lastPcm > 90
     and "плата поза зв'язком — пише в пам'ять і дошле" or (meet.state ~= "rec" and meet.note or nil)
